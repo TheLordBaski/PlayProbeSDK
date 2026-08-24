@@ -2,6 +2,8 @@
 
 using System;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 using UnityEngine;
 
 namespace PlayProbe
@@ -77,6 +79,156 @@ namespace PlayProbe
                 return string.Empty;
             }
         }
+
+        #region Browser clipboard
+
+        // GUIUtility.systemCopyBuffer is write-only on WebGL — reading it hands back whatever Unity
+        // itself last wrote, so on a fresh page it is always empty and ReadClipboard above can never
+        // see what the tester copied. These reach the real browser clipboard through
+        // Plugins/WebGL/PlayProbeClipboard.jslib. Off WebGL they compile to no-ops and callers fall
+        // back to ReadClipboard.
+
+#if UNITY_WEBGL && !UNITY_EDITOR
+        [DllImport("__Internal")] private static extern void PlayProbeClipboardInit();
+        [DllImport("__Internal")] private static extern void PlayProbeClipboardRequestRead();
+        [DllImport("__Internal")] private static extern IntPtr PlayProbeClipboardTake();
+        [DllImport("__Internal")] private static extern int PlayProbeClipboardWasDenied();
+        [DllImport("__Internal")] private static extern void PlayProbeClipboardFree(IntPtr buffer);
+#endif
+
+        /// <summary>True when the clipboard has to be read asynchronously through the browser.</summary>
+        internal static bool UsesBrowserClipboard
+        {
+            get
+            {
+#if UNITY_WEBGL && !UNITY_EDITOR
+                return true;
+#else
+                return false;
+#endif
+            }
+        }
+
+        /// <summary>
+        /// Starts listening for browser paste events. Safe to call repeatedly — the JS side installs
+        /// its listener once.
+        /// </summary>
+        internal static void InitializeBrowserClipboard()
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            try
+            {
+                PlayProbeClipboardInit();
+            }
+            catch (Exception exception)
+            {
+                Debug.Log($"[PlayProbe] Browser clipboard bridge unavailable: {exception.Message}");
+            }
+#endif
+        }
+
+        /// <summary>
+        /// Asks the browser for the clipboard contents. Returns immediately; the text arrives at a
+        /// later <see cref="TakeBrowserClipboardText"/> call, or never, if the user refuses.
+        /// </summary>
+        internal static void RequestBrowserClipboardRead()
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            try
+            {
+                PlayProbeClipboardRequestRead();
+            }
+            catch (Exception exception)
+            {
+                Debug.Log($"[PlayProbe] Could not request the browser clipboard: {exception.Message}");
+            }
+#endif
+        }
+
+        /// <summary>
+        /// Text pasted or read since the last call, or empty. Consuming clears it, so one paste is
+        /// handled once.
+        /// </summary>
+        internal static string TakeBrowserClipboardText()
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            IntPtr buffer = IntPtr.Zero;
+
+            try
+            {
+                buffer = PlayProbeClipboardTake();
+                return DecodeUtf8(buffer);
+            }
+            catch (Exception exception)
+            {
+                Debug.Log($"[PlayProbe] Could not read the browser clipboard: {exception.Message}");
+                return string.Empty;
+            }
+            finally
+            {
+                // The JS side mallocs the string; without this every paste leaks a few bytes of the
+                // heap for the rest of the session.
+                if (buffer != IntPtr.Zero)
+                {
+                    try
+                    {
+                        PlayProbeClipboardFree(buffer);
+                    }
+                    catch (Exception)
+                    {
+                        /* Nothing useful to do about a failed free. */
+                    }
+                }
+            }
+#else
+            return string.Empty;
+#endif
+        }
+
+        // Marshal.PtrToStringUTF8 only exists on .NET Standard 2.1 and up, and the SDK ships into
+        // projects set to whatever API compatibility level they like. Reading the bytes out by hand
+        // uses nothing newer than .NET Standard 2.0.
+        private static string DecodeUtf8(IntPtr buffer)
+        {
+            if (buffer == IntPtr.Zero)
+            {
+                return string.Empty;
+            }
+
+            int length = 0;
+            while (Marshal.ReadByte(buffer, length) != 0)
+            {
+                length++;
+            }
+
+            if (length == 0)
+            {
+                return string.Empty;
+            }
+
+            byte[] bytes = new byte[length];
+            Marshal.Copy(buffer, bytes, 0, length);
+            return Encoding.UTF8.GetString(bytes);
+        }
+
+        /// <summary>True when the browser refused a read request, so the tester needs telling.</summary>
+        internal static bool BrowserClipboardWasDenied()
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            try
+            {
+                return PlayProbeClipboardWasDenied() != 0;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+#else
+            return false;
+#endif
+        }
+
+        #endregion
 
         // Returns false when the new Input System is not present or no keyboard is connected, which is
         // the signal to fall back to the legacy manager.

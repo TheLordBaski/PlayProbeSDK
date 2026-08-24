@@ -172,6 +172,11 @@ namespace PlayProbe
         public string tokenIncompleteError = "Enter all 8 characters.";
         public string tokenCheckingLabel = "Checking…";
 
+        [Tooltip("Shown in WebGL builds when the browser refuses a clipboard read, or answers with " +
+                 "nothing. Ctrl+V always works because the paste event carries the text with it, so " +
+                 "this points the tester at that instead.")]
+        public string tokenClipboardBlockedError = "Could not read the clipboard. Press Ctrl+V instead, or type the code.";
+
         [Header("Copy — consent dialog")]
         public string consentTitle = "Help improve this game?";
 
