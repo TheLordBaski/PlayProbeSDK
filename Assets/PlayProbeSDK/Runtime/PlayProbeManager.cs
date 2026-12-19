@@ -156,7 +156,8 @@ namespace PlayProbe
 
         private void OnDestroy()
         {
-            Events.OnDestroy();
+            // A second copy (the first scene loaded again) destroys itself in Awake, before it has any events.
+            Events?.OnDestroy();
         }
 
         #endregion
